@@ -238,3 +238,53 @@ async def payment_webhook(request: Request):
     if order and data.get("status") == "SUCCESS":
         order["payment_status"] = "PAID"
     return {"message": "Webhook received"}
+
+
+class SupportBody(BaseModel):
+    order_id: str
+    question: str = ""
+
+@app.post("/api/support/ask")
+def support_ask(body: SupportBody):
+    order = orders.get(body.order_id)
+    if not order:
+        return {"answer": "Sorry, I cannot find this order. Please check order id.", "order_id": body.order_id}
+    rider = riders.get(order.get("rider_id") or "", {})
+    eta = None
+    if rider.get("lat"):
+        dist = distance_km(rider["lat"], rider["lng"], order["customer_lat"], order["customer_lng"])
+        eta = round(dist / 25 * 60)
+    age_minutes = (int(time.time()) - order["created_at"]) // 60
+    delay = "on time"
+    if order["status"] in ["PLACED", "ACCEPTED"] and age_minutes > 30:
+        delay = "delayed at restaurant"
+    elif order["status"] == "READY" and not order.get("rider_id"):
+        delay = "waiting for rider"
+    answer = f"Your order is {order['status']}. Payment: {order['payment_status']}."
+    if eta is not None:
+        answer += f" Rider is coming, ETA {eta} minutes."
+    answer += f" Status: {delay}."
+    return {"answer": answer, "order_id": body.order_id, "status": order["status"], "eta_minutes": eta, "delay": delay}
+
+class EvalBody(BaseModel):
+    riders_count: int = 10
+    orders_count: int = 20
+
+@app.post("/api/eval/actors")
+def eval_actors(body: EvalBody):
+    created_riders = []
+    for i in range(body.riders_count):
+        rid = f"rider-{i+1}"
+        riders[rid] = {"lat": 12.96 + i * 0.001, "lng": 77.58 + i * 0.001,
+                       "last_ping": int(time.time()), "capacity": 2, "active_orders": 0}
+        created_riders.append(rid)
+    created_orders = []
+    for i in range(body.orders_count):
+        oid = str(uuid.uuid4())[:8]
+        orders[oid] = {"id": oid, "status": "READY", "total": 250, "restaurant_id": "rest-1",
+                       "items": [], "customer": "eval@test.com", "rider_id": None,
+                       "customer_lat": 12.97, "customer_lng": 77.59,
+                       "restaurant_lat": 12.96, "restaurant_lng": 77.58,
+                       "payment_status": "PAID", "created_at": int(time.time())}
+        created_orders.append(oid)
+    return {"riders": created_riders, "orders": created_orders}
