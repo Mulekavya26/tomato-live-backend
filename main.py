@@ -193,3 +193,48 @@ def accept_offer(rider_id: str, offer_id: str):
         order["rider_id"] = rider_id
         riders[rider_id]["active_orders"] += 1
         return {"message": "Offer accepted", "order_id": order["id"], "rider_id": rider_id}
+
+
+        import hmac
+from fastapi import Request
+from fastapi.responses import StreamingResponse
+import asyncio, json
+
+@app.get("/api/orders/{order_id}/track")
+async def track_order(order_id: str):
+    if order_id not in orders:
+        raise HTTPException(404, "Order not found")
+    async def stream():
+        for _ in range(30):
+            order = orders[order_id]
+            rider = riders.get(order.get("rider_id") or "", {})
+            eta = None
+            if rider.get("lat"):
+                dist = distance_km(rider["lat"], rider["lng"], order["customer_lat"], order["customer_lng"])
+                eta = round(dist / 25 * 60)  # 25 kmph average
+            data = {"order_id": order_id, "status": order["status"],
+                    "rider_lat": rider.get("lat"), "rider_lng": rider.get("lng"),
+                    "eta_minutes": eta}
+            yield f"data: {json.dumps(data)}\n\n"
+            await asyncio.sleep(2)
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+WEBHOOK_SECRET = "whsec_aiopen_r2_test"
+processed_payments = set()
+
+@app.post("/api/payments/webhook")
+async def payment_webhook(request: Request):
+    body = await request.body()
+    signature = request.headers.get("x-signature", "")
+    expected = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise HTTPException(401, "Invalid signature")
+    data = json.loads(body)
+    event_id = data.get("event_id")
+    if event_id in processed_payments:
+        return {"message": "Already processed"}
+    processed_payments.add(event_id)
+    order = orders.get(data.get("order_id"))
+    if order and data.get("status") == "SUCCESS":
+        order["payment_status"] = "PAID"
+    return {"message": "Webhook received"}
