@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Depends, Header
 from pydantic import BaseModel
-import jwt, hashlib, time
+import jwt, hashlib, time, math, threading
 
 app = FastAPI(title="Tomato Live")
 SECRET = "tomato-live-secret"
@@ -111,3 +111,85 @@ def change_status(order_id: str, body: StatusBody, user=Depends(current_user)):
         raise HTTPException(400, f"Cannot go from {order['status']} to {body.status}")
     order["status"] = body.status
     return order
+
+
+    import math, threading
+riders = {}  # rider_id -> {lat, lng, last_ping, capacity, active_orders}
+offers = {}  # offer_id -> {order_id, rider_id, expires_at, status}
+lock = threading.Lock()
+
+class LocationBody(BaseModel):
+    lat: float
+    lng: float
+
+def distance_km(lat1, lng1, lat2, lng2):
+    R = 6371
+    dlat = math.radians(lat2 - lat1)
+    dlng = math.radians(lng2 - lng1)
+    a = math.sin(dlat/2)*2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlng/2)*2
+    return R * 2 * math.asin(math.sqrt(a))
+
+@app.post("/api/riders/{rider_id}/location")
+def rider_location(rider_id: str, body: LocationBody):
+    r = riders.get(rider_id, {"capacity": 2, "active_orders": 0})
+    r.update({"lat": body.lat, "lng": body.lng, "last_ping": int(time.time())})
+    riders[rider_id] = r
+    return {"rider_id": rider_id, "online": True}
+
+def nearest_riders(lat, lng, radius_km=5):
+    now = int(time.time())
+    result = []
+    for rid, r in riders.items():
+        if now - r["last_ping"] > 60:  # silent 60s = offline
+            continue
+        if r["active_orders"] >= r["capacity"]:
+            continue
+        d = distance_km(lat, lng, r["lat"], r["lng"])
+        if d <= radius_km:
+            result.append((d, rid))
+    return [rid for d, rid in sorted(result)]
+
+def dispatch(order_id):
+    order = orders[order_id]
+    for rider_id in nearest_riders(order["restaurant_lat"], order["restaurant_lng"]):
+        with lock:
+            if order.get("rider_id"):
+                return
+            offer_id = str(uuid.uuid4())[:8]
+            offers[offer_id] = {"id": offer_id, "order_id": order_id, "rider_id": rider_id,
+                                "expires_at": int(time.time()) + 30, "status": "PENDING"}
+        return offer_id
+    return None
+
+@app.post("/api/orders/{order_id}/dispatch")
+def start_dispatch(order_id: str, user=Depends(current_user)):
+    if order_id not in orders:
+        raise HTTPException(404, "Order not found")
+    offer_id = dispatch(order_id)
+    if not offer_id:
+        raise HTTPException(404, "No rider available nearby")
+    return offers[offer_id]
+
+@app.get("/api/riders/{rider_id}/offers")
+def rider_offers(rider_id: str):
+    now = int(time.time())
+    return [o for o in offers.values() if o["rider_id"] == rider_id and o["status"] == "PENDING" and o["expires_at"] > now]
+
+@app.post("/api/riders/{rider_id}/offers/{offer_id}/accept")
+def accept_offer(rider_id: str, offer_id: str):
+    with lock:  # lock stops two riders taking same order
+        offer = offers.get(offer_id)
+        if not offer or offer["rider_id"] != rider_id:
+            raise HTTPException(404, "Offer not found")
+        if int(time.time()) > offer["expires_at"]:
+            offer["status"] = "EXPIRED"
+            raise HTTPException(400, "Offer expired")
+        order = orders[offer["order_id"]]
+        if order.get("rider_id"):
+            raise HTTPException(400, "Order already taken")
+        if riders[rider_id]["active_orders"] >= riders[rider_id]["capacity"]:
+            raise HTTPException(400, "Rider at full capacity")
+        offer["status"] = "ACCEPTED"
+        order["rider_id"] = rider_id
+        riders[rider_id]["active_orders"] += 1
+        return {"message": "Offer accepted", "order_id": order["id"], "rider_id": rider_id}
