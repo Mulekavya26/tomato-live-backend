@@ -55,3 +55,59 @@ def current_user(authorization: str = Header(default="")):
 @app.get("/api/me")
 def me(user=Depends(current_user)):
     return user
+
+    import uuid
+orders = {}       # order_id -> order
+idempotency = {}  # key -> order_id
+TRANSITIONS = {
+    "PLACED": ["ACCEPTED", "CANCELLED"],
+    "ACCEPTED": ["READY", "CANCELLED"],
+    "READY": ["PICKED_UP"],
+    "PICKED_UP": ["DELIVERED"],
+    "DELIVERED": [],
+    "CANCELLED": [],
+}
+
+class OrderBody(BaseModel):
+    restaurant_id: str
+    items: list
+    total: float
+    customer_lat: float = 12.97
+    customer_lng: float = 77.59
+    restaurant_lat: float = 12.96
+    restaurant_lng: float = 77.58
+
+class StatusBody(BaseModel):
+    status: str
+
+@app.post("/api/orders")
+def create_order(body: OrderBody, idempotency_key: str = Header(default="", alias="Idempotency-Key"), user=Depends(current_user)):
+    if idempotency_key and idempotency_key in idempotency:
+        return orders[idempotency[idempotency_key]]
+    order_id = str(uuid.uuid4())[:8]
+    order = {"id": order_id, "status": "PLACED", "total": body.total,
+             "restaurant_id": body.restaurant_id, "items": body.items,
+             "customer": user["email"], "rider_id": None,
+             "customer_lat": body.customer_lat, "customer_lng": body.customer_lng,
+             "restaurant_lat": body.restaurant_lat, "restaurant_lng": body.restaurant_lng,
+             "payment_status": "PENDING", "created_at": int(time.time())}
+    orders[order_id] = order
+    if idempotency_key:
+        idempotency[idempotency_key] = order_id
+    return order
+
+@app.get("/api/orders/{order_id}")
+def get_order(order_id: str):
+    if order_id not in orders:
+        raise HTTPException(404, "Order not found")
+    return orders[order_id]
+
+@app.post("/api/orders/{order_id}/status")
+def change_status(order_id: str, body: StatusBody, user=Depends(current_user)):
+    if order_id not in orders:
+        raise HTTPException(404, "Order not found")
+    order = orders[order_id]
+    if body.status not in TRANSITIONS[order["status"]]:
+        raise HTTPException(400, f"Cannot go from {order['status']} to {body.status}")
+    order["status"] = body.status
+    return order
