@@ -40,3 +40,24 @@ Customer -> FastAPI -> Order -> Dispatch -> Rider
                      |
                  SSE Tracking -> Customer
 Payment Webhook -> FastAPI
+
+## Data model
+
+Data is stored in memory using Python dictionaries:
+
+- users: email -> name, password_hash, role
+- orders: order id -> status, total, restaurant_id, items, customer, rider_id, customer_lat, customer_lng, restaurant_lat, restaurant_lng, payment_status, created_at
+- riders: rider id -> lat, lng, last_ping, capacity, active_orders
+- offers: offer id -> order, rider, expiry time, status
+- idempotency_keys: Idempotency-Key -> order id
+- processed_payments: set of processed payment event ids
+
+## Trade-offs
+
+- In-memory dictionaries are simple and fast for this project, but data is lost when the server restarts. A real database is the next step.
+- One main.py file keeps the project easy to review, but a bigger project should split auth, orders, dispatch, tracking, and payments into modules.
+- Dispatch currently runs inside the API flow. An async queue worker with timeout re-dispatch is the next improvement.
+- SSE is simple for one-way live tracking updates. WebSockets would be better if two-way live communication is needed.
+- Haversine distance is simple for nearest-rider calculation, but it does not use real road distance or traffic.
+- Passwords are hashed, but production should use a stronger password hashing method like bcrypt or Argon2.
+- Render free hosting can sleep, so the first live-link open can be slow.

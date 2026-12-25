@@ -1,9 +1,10 @@
 from fastapi import FastAPI, HTTPException, Depends, Header
 from pydantic import BaseModel
-import jwt, hashlib, time, math, threading
+import jwt, hashlib, time, math, threading, os
 
 app = FastAPI(title="Tomato Live")
-SECRET = "tomato-live-secret"
+SECRET = os.getenv("JWT_SECRET", "dev-only-change-me")
+EVAL_ENABLED = os.getenv("EVAL_ENABLED", "true").lower() == "true"
 users = {}  # email -> {name, password_hash, role}
 
 class RegisterBody(BaseModel):
@@ -219,7 +220,7 @@ async def track_order(order_id: str):
             await asyncio.sleep(2)
     return StreamingResponse(stream(), media_type="text/event-stream")
 
-WEBHOOK_SECRET = "whsec_aiopen_r2_test"
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "whsec_aiopen_r2_test")
 processed_payments = set()
 
 @app.post("/api/payments/webhook")
@@ -272,6 +273,8 @@ class EvalBody(BaseModel):
 
 @app.post("/api/eval/actors")
 def eval_actors(body: EvalBody):
+    if not EVAL_ENABLED:
+        raise HTTPException(404, "Eval actors disabled")
     created_riders = []
     for i in range(body.riders_count):
         rid = f"rider-{i+1}"
